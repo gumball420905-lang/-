@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>طلبات الفطار المشترك - App-talabay</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+</head>
+<body class="bg-zinc-950 text-zinc-100 min-h-screen p-4 sm:p-6">
+  <div class="max-w-3xl mx-auto space-y-6">
+    <!-- Header & Status -->
+    <div class="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
+      <div>
+        <h1 class="text-2xl font-bold text-amber-400">🍳 طلبات الفطار المشترك</h1>
+        <p class="text-sm text-zinc-400 mt-1">مزامنة فورية للجميع عبر Firebase + تصدير Excel (.xlsx)</p>
+      </div>
+      <div class="flex items-center gap-3">
+        <span id="statusBadge" class="px-3 py-1 rounded-full text-xs font-medium bg-amber-500/15 text-amber-300 border border-amber-500/30">
+          جاري الاتصال...
+        </span>
+        <button
+          id="exportBtn"
+          type="button"
+          class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold transition cursor-pointer"
+        >
+          تصدير Excel (.xlsx)
+        </button>
+      </div>
+    </div>
+
+    <!-- Order Form -->
+    <form id="orderForm" class="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 space-y-4">
+      <div class="flex items-center justify-between">
+        <h2 id="formTitle" class="text-lg font-semibold">إضافة طلب جديد</h2>
+        <button
+          id="cancelEditBtn"
+          type="button"
+          class="hidden text-xs text-zinc-400 hover:text-white underline cursor-pointer"
+        >
+          إلغاء التعديل
+        </button>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div>
+          <label class="block text-xs text-zinc-400 mb-1">الاسم</label>
+          <input
+            id="customerName"
+            type="text"
+            required
+            placeholder="مثال: محمد علاء"
+            class="w-full rounded-xl bg-zinc-950 border border-zinc-700 px-3.5 py-2.5 text-sm focus:outline-none focus:border-amber-400"
+          />
+        </div>
+        <div>
+          <label class="block text-xs text-zinc-400 mb-1">الأصناف (افصل بين الأصناف بفاصلة أو سطر جديد)</label>
+          <input
+            id="orderItems"
+            type="text"
+            required
+            placeholder="مثال: بطاطس جمبري، طعمية، فول"
+            class="w-full rounded-xl bg-zinc-950 border border-zinc-700 px-3.5 py-2.5 text-sm focus:outline-none focus:border-amber-400"
+          />
+        </div>
+      </div>
+
+      <button
+        id="submitBtn"
+        type="submit"
+        class="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold text-sm transition cursor-pointer"
+      >
+        حفظ الطلب
+      </button>
+    </form>
+
+    <!-- Live Orders List -->
+    <div class="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 space-y-4">
+      <div class="flex items-center justify-between">
+        <h2 class="text-lg font-semibold">الطلبات الحالية (<span id="orderCount">0</span>)</h2>
+        <span class="text-xs text-zinc-400">تحديث مباشر تلقائي</span>
+      </div>
+
+      <div id="ordersContainer" class="space-y-3">
+        <p class="text-sm text-zinc-500 text-center py-6">لا توجد طلبات حتى الآن.</p>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js";
+    import {
+      getDatabase,
+      ref,
+      push,
+      update,
+      remove,
+      onValue
+    } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-database.js";
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyC7JM5aa01J2r0Xe-3-P1875hz7qLZq5To",
+      authDomain: "talabbbb.firebaseapp.com",
+      databaseURL: "https://talabbbb-default-rtdb.firebaseio.com",
+      projectId: "talabbbb",
+      storageBucket: "talabbbb.firebasestorage.app",
+      messagingSenderId: "426208021643",
+      appId: "1:426208021643:web:b7f6dff8d007bdc26c188e"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const db = getDatabase(app);
+    const ordersRef = ref(db, "breakfast_orders");
+
+    const statusBadge = document.getElementById("statusBadge");
+    const orderForm = document.getElementById("orderForm");
+    const formTitle = document.getElementById("formTitle");
+    const submitBtn = document.getElementById("submitBtn");
+    const cancelEditBtn = document.getElementById("cancelEditBtn");
+    const customerNameInput = document.getElementById("customerName");
+    const orderItemsInput = document.getElementById("orderItems");
+    const ordersContainer = document.getElementById("ordersContainer");
+    const orderCountEl = document.getElementById("orderCount");
+    const exportBtn = document.getElementById("exportBtn");
+
+    let orders = [];
+    let editingId = null;
+
+    function parseItems(rawText) {
+      return rawText
+        .split(/[,،
+]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+    }
+
+    function setConnected(ok, message) {
+      if (ok) {
+        statusBadge.textContent = message || "متصل بـ Firebase";
+        statusBadge.className = "px-3 py-1 rounded-full text-xs font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/30";
+      } else {
+        statusBadge.textContent = message || "تحقق من إعدادات القاعدة";
+        statusBadge.className = "px-3 py-1 rounded-full text-xs font-medium bg-rose-500/15 text-rose-300 border border-rose-500/30";
+      }
+    }
+
+    function resetForm() {
+      editingId = null;
+      formTitle.textContent = "إضافة طلب جديد";
+      submitBtn.textContent = "حفظ الطلب";
+      cancelEditBtn.classList.add("hidden");
+      orderForm.reset();
+    }
+
+    cancelEditBtn.addEventListener("click", resetForm);
+
+    function renderOrders() {
+      orderCountEl.textContent = orders.length;
+
+      if (!orders.length) {
+        ordersContainer.innerHTML = `<p class="text-sm text-zinc-500 text-center py-6">لا توجد طلبات حتى الآن.</p>`;
+        return;
+      }
+
+      ordersContainer.innerHTML = orders
+        .map(
+          (order, index) => `
+          <div class="bg-zinc-950 border border-zinc-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div class="flex items-center gap-2">
+                <span class="text-xs px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold">#${order.orderNumber || index + 1}</span>
+                <span class="font-semibold text-white">${escapeHtml(order.name)}</span>
+              </div>
+              <p class="text-sm text-zinc-300 mt-1.5">${order.items.map(escapeHtml).join(" • ")}</p>
+            </div>
+            <div class="flex items-center gap-2">
+              <button
+                type="button"
+                onclick="window.editOrder('${order.id}')"
+                class="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-amber-300 cursor-pointer"
+              >
+                تعديل
+              </button>
+              <button
+                type="button"
+                onclick="window.deleteOrder('${order.id}')"
+                class="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-rose-950 text-xs text-rose-300 cursor-pointer"
+              >
+                حذف
+              </button>
+            </div>
+          </div>
+        `
+        )
+        .join("");
+    }
+
+    function escapeHtml(str) {
+      return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    window.editOrder = function (id) {
+      const target = orders.find((o) => o.id === id);
+      if (!target) return;
+      editingId = id;
+      customerNameInput.value = target.name;
+      orderItemsInput.value = target.items.join("، ");
+      formTitle.textContent = `تعديل طلب #${target.orderNumber || ""}`;
+      submitBtn.textContent = "تحديث الطلب";
+      cancelEditBtn.classList.remove("hidden");
+      customerNameInput.focus();
+    };
+
+    window.deleteOrder = async function (id) {
+      try {
+        await remove(ref(db, `breakfast_orders/${id}`));
+        if (editingId === id) resetForm();
+      } catch (err) {
+        alert("تعذر حذف الطلب: " + err.message);
+      }
+    };
+
+    orderForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const name = customerNameInput.value.trim();
+      const items = parseItems(orderItemsInput.value);
+      if (!name || !items.length) return;
+
+      submitBtn.disabled = true;
+      try {
+        if (editingId) {
+          await update(ref(db, `breakfast_orders/${editingId}`), {
+            name,
+            items
+          });
+          resetForm();
+        } else {
+          const nextOrderNumber =
+            orders.reduce((max, o) => Math.max(max, Number(o.orderNumber) || 0), 0) + 1;
+          await push(ordersRef, {
+            orderNumber: nextOrderNumber,
+            name,
+            items,
+            createdAt: Date.now()
+          });
+          orderForm.reset();
+        }
+      } catch (err) {
+        alert("تعذر حفظ الطلب: " + err.message);
+      } finally {
+        submitBtn.disabled = false;
+      }
+    });
+
+    exportBtn.addEventListener("click", () => {
+      const rows = [];
+      orders.forEach((order, idx) => {
+        const orderNum = order.orderNumber || idx + 1;
+        order.items.forEach((item) => {
+          rows.push({
+            "رقم الطلب": orderNum,
+            "الاسم": order.name,
+            "الصنف": item
+          });
+        });
+      });
+
+      const worksheet = XLSX.utils.json_to_sheet(
+        rows.length ? rows : [{ "رقم الطلب": "", "الاسم": "", "الصنف": "" }]
+      );
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, worksheet, "طلبات الفطار");
+      XLSX.writeFile(workbook, "طلبات_الفطار_المشترك.xlsx");
+    });
+
+    onValue(
+      ordersRef,
+      (snapshot) => {
+        const val = snapshot.val() || {};
+        orders = Object.entries(val)
+          .map(([id, data]) => ({
+            id,
+            orderNumber: data.orderNumber,
+            name: data.name || "",
+            items: Array.isArray(data.items) ? data.items : [],
+            createdAt: data.createdAt || 0
+          }))
+          .sort((a, b) => a.createdAt - b.createdAt);
+
+        setConnected(true);
+        renderOrders();
+      },
+      (error) => {
+        console.error(error);
+        setConnected(false, "تحقق من Rules");
+      }
+    );
+  </script>
+</body>
+</html>
